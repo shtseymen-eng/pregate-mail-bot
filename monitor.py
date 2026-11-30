@@ -37,11 +37,16 @@ for (const node of candidates) {
     const body = row.querySelector('[data-testid="msg-text"]') ||
                  row.querySelector('span.selectable-text.copyable-text, span.selectable-text, [data-lexical-text="true"]');
     const text = body?.innerText || '';
-    const urls = [...new Set([...row.querySelectorAll('img[src^="blob:"]')].map(image => image.src))];
+    const urls = [...new Set([...row.querySelectorAll('img')].filter(img => {
+        if (img.closest('[data-testid="quoted-message"], [data-testid="link-preview"]')) return false;
+        const src = img.currentSrc || img.src || '';
+        if (src.startsWith('blob:')) return true;
+        const isPhoto = img.closest('[data-testid="image-thumb"], [data-testid="media-content"]') ||
+                        (img.naturalWidth >= 96 && img.naturalHeight >= 96);
+        return isPhoto && /^(data:image\\/|https?:)/.test(src);
+    }).map(img => img.currentSrc || img.src))];
     const key = id || (metadata && text ? 'meta:' + metadata + text : '');
-    if (key && (text || urls.length)) {
-        messages.set(key, [key, text, urls, row.matches('.message-out'), metadata]);
-    }
+    if (key) messages.set(key, [key, text, urls, row.matches('.message-out'), metadata]);
 }
 return [...messages.values()];
 """
@@ -141,6 +146,8 @@ class Monitor:
         self.targets = {}
         self.last_chat_warning = None
         self.initialized = set()
+        self.chat_tail = {}
+        self.media_seen = set()
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.since = self.session_since = time.time()
@@ -242,16 +249,28 @@ class Monitor:
             self.initialized.add(target)
             if baseline and not private:
                 self.log(f"WhatsApp grubu doğrulandı. Yeni mesajlar izleniyor ({len(rows)} mevcut mesaj atlandı). Başlatma dakikasından sonraki mesajlar alınır.")
-            for mid, body, urls, outgoing, metadata in rows:
-                if mid in self.seen:
-                    continue
-                self.seen.add(mid)
+            previous_tail = self.chat_tail.get(target)
+            anchor = next((index for index, row in enumerate(rows) if row[0] == previous_tail), None)
+            self.chat_tail[target] = rows[-1][0]
+            for index, (mid, body, urls, outgoing, metadata) in enumerate(rows):
                 if baseline:
+                    self.seen.add(mid)
+                    self.media_seen.add(mid)
                     continue
+                if mid in self.seen:
+                    if mid in self.media_seen or not urls:
+                        continue
+                    body = ""
                 timestamp = message_timestamp(metadata)
                 now = time.time()
+                if timestamp is None and not body and anchor is not None and index > anchor:
+                    # Photo-only bubbles can omit the timestamp. Accept only newly appended rows.
+                    timestamp = now
                 if timestamp is None or not self.session_since <= timestamp <= now:
                     continue
+                self.seen.add(mid)
+                if urls:
+                    self.media_seen.add(mid)
                 address = re.match(r"^(true|false)_([^_]+)_[^_]+(?:_(.+))?$", mid)
                 if address:
                     direction, chat_id, participant = address.groups()
@@ -354,19 +373,24 @@ class Monitor:
                     reply("Kayıt açılamadı. Açıklamayı ve departman alıcılarını kontrol edin.")
                 if urls:
                     latest = next((v for v in reversed(list(self.pending.values()))
-                                   if v[0] == key and v[1] >= now), None)
+                                   if v[0] == key and (v[1] == 0 or v[1] >= now)), None)
                     for url in urls:
                         encoded = driver.execute_async_script("""
                             const done=arguments[arguments.length-1];
-                            fetch(arguments[0]).then(r=>r.blob()).then(b=>{
+                            const url=arguments[0];
+                            if(url.startsWith('data:image/')) return done(url);
+                            fetch(url).then(r=>{if(!r.ok) throw Error(); return r.blob();}).then(b=>{
                             const reader=new FileReader();reader.onload=()=>done(reader.result);
                             reader.onerror=()=>done(null);reader.readAsDataURL(b);}).catch(()=>done(null));
                         """, url)
-                        if encoded:
+                        if encoded and encoded.startswith('data:image/'):
                             if latest:
                                 latest[4].append(encoded)
                             else:
                                 self.photos.setdefault(key, []).append((now, encoded))
+                            self.log("WhatsApp fotoğrafı alındı.")
+                        else:
+                            self.log("WhatsApp fotoğrafı indirilemedi.")
                 self.photos[key] = [(t,p) for t,p in self.photos.get(key,[]) if now-t<=window]
 
     def reply(self, driver, message):
