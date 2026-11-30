@@ -338,8 +338,6 @@ class Monitor:
                     else:
                         reply("Komut tanınmadı. Liste için " + prefix + "? yazın.")
                     continue
-                if command and token not in routes:
-                    reply("Komut alındı.")
                 if command and token == "?":
                     reply("Komutlar • " + " | ".join(prefix + k + " — " + v for k, v in allowed.items()))
                     continue
