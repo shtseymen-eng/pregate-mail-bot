@@ -40,14 +40,19 @@ for (const node of candidates) {
     )].filter(el => !el.closest('[data-testid="quoted-message"], [data-testid="link-preview"]'))
       .find(el => el.innerText?.trim());
     const text = body?.innerText || '';
-    const urls = [...new Set([...row.querySelectorAll('img')].filter(img => {
-        if (img.closest('[data-testid="quoted-message"], [data-testid="link-preview"]')) return false;
+    const photos = new Map();
+    for (const img of row.querySelectorAll('img')) {
+        if (img.closest('[data-testid="quoted-message"], [data-testid="link-preview"], [data-testid="avatar"]')) continue;
         const src = img.currentSrc || img.src || '';
-        if (src.startsWith('blob:')) return true;
-        const isPhoto = img.closest('[data-testid="image-thumb"], [data-testid="media-content"]') ||
+        const tile = img.closest('[data-testid="image-thumb"], [data-testid="media-image"]');
+        const size = img.naturalWidth * img.naturalHeight;
+        const isPhoto = tile || img.closest('[data-testid="media-content"]') ||
                         (img.naturalWidth >= 96 && img.naturalHeight >= 96);
-        return isPhoto && /^(data:image\\/|https?:)/.test(src);
-    }).map(img => img.currentSrc || img.src))];
+        if (!isPhoto || !/^(blob:|data:image\\/|https?:)/.test(src)) continue;
+        const key = tile || src;
+        if (!photos.has(key) || size > photos.get(key).size) photos.set(key, {src, size});
+    }
+    const urls = [...new Set([...photos.values()].map(photo => photo.src))];
     const key = id || (metadata && text ? 'meta:' + metadata + text : '');
     if (key) messages.set(key, [key, text, urls, row.matches('.message-out'), metadata]);
 }
@@ -153,6 +158,7 @@ class Monitor:
         self.media_seen = set()
         self.record_messages = set()
         self.observed_photo_times = {}
+        self.sender_ids = {}
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.since = self.session_since = time.time()
@@ -299,8 +305,20 @@ class Monitor:
                         continue
                     # open_chat already verified the configured group by its title.
                     chat = "group:" + target
-                    author = metadata.partition("] ")[2].removesuffix(": ")
-                    sender = "self" if outgoing else participant or author or mid
+                    author = metadata.partition("]")[2].strip().removesuffix(":").strip()
+                    author_key = (chat, "author:" + author)
+                    if participant and author and not outgoing:
+                        known = self.sender_ids.setdefault(author_key, set())
+                        known.add(participant)
+                        if len(known) == 1:
+                            if buffered := self.photos.pop(author_key, []):
+                                self.photos.setdefault((chat, participant), []).extend(buffered)
+                            for record in self.pending.values():
+                                if record[0] == author_key:
+                                    record[0] = (chat, participant)
+                    known = self.sender_ids.get(author_key, set())
+                    fallback = next(iter(known)) if len(known) == 1 else ("author:" + author if author and not known else mid)
+                    sender = "self" if outgoing else participant or fallback
                 self.targets[chat] = target
                 prefix = cfg.get("command_prefix") or "!"
                 key = chat, sender
@@ -405,9 +423,15 @@ class Monitor:
                         """, url)
                         if encoded and encoded.startswith('data:image/'):
                             if latest:
-                                latest[4].append(encoded)
+                                payload = encoded.partition(",")[2]
+                                if not any(photo.partition(",")[2] == payload for photo in latest[4]):
+                                    latest[4].append(encoded)
                             else:
-                                self.photos.setdefault(key, []).append((now, encoded))
+                                buffered = self.photos.setdefault(key, [])
+                                payload = encoded.partition(",")[2]
+                                if not any(photo.partition(",")[2] == payload
+                                           for when, photo in buffered if now - when <= window):
+                                    buffered.append((now, encoded))
                             self.log("WhatsApp fotoğrafı alındı.")
                         else:
                             self.log("WhatsApp fotoğrafı indirilemedi.")
