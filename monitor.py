@@ -148,6 +148,7 @@ class Monitor:
         self.initialized = set()
         self.chat_tail = {}
         self.media_seen = set()
+        self.observed_photo_times = {}
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.since = self.session_since = time.time()
@@ -252,6 +253,11 @@ class Monitor:
             previous_tail = self.chat_tail.get(target)
             anchor = next((index for index, row in enumerate(rows) if row[0] == previous_tail), None)
             self.chat_tail[target] = rows[-1][0]
+            visible_ids = {row[0] for row in rows}
+            self.observed_photo_times = {
+                mid: stamp for mid, stamp in self.observed_photo_times.items()
+                if mid in visible_ids or time.time() - stamp < 600
+            }
             for index, (mid, body, urls, outgoing, metadata) in enumerate(rows):
                 if baseline:
                     self.seen.add(mid)
@@ -263,9 +269,11 @@ class Monitor:
                     body = ""
                 timestamp = message_timestamp(metadata)
                 now = time.time()
-                if timestamp is None and not body and anchor is not None and index > anchor:
-                    # Photo-only bubbles can omit the timestamp. Accept only newly appended rows.
-                    timestamp = now
+                if timestamp is None and not body:
+                    # A photo can finish loading a few scans after the bubble first appears.
+                    if anchor is not None and index > anchor and mid not in self.observed_photo_times:
+                        self.observed_photo_times[mid] = now
+                    timestamp = self.observed_photo_times.get(mid)
                 if timestamp is None or not self.session_since <= timestamp <= now:
                     continue
                 self.seen.add(mid)
