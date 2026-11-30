@@ -34,8 +34,11 @@ for (const node of candidates) {
     if (!row || row.closest('[data-testid="quoted-message"]')) continue;
     const id = (row.closest('[data-id]') || row.querySelector('[data-id]'))?.getAttribute('data-id');
     const metadata = (row.matches('[data-pre-plain-text]') ? row : row.querySelector('[data-pre-plain-text]'))?.getAttribute('data-pre-plain-text') || '';
-    const body = row.querySelector('[data-testid="msg-text"]') ||
-                 row.querySelector('span.selectable-text.copyable-text, span.selectable-text, [data-lexical-text="true"]');
+    const body = [...row.querySelectorAll(
+        '[data-testid="media-caption"], [data-testid="image-caption"], [data-testid="caption"], ' +
+        '[data-testid="msg-text"], span.selectable-text, [data-lexical-text="true"]'
+    )].filter(el => !el.closest('[data-testid="quoted-message"], [data-testid="link-preview"]'))
+      .find(el => el.innerText?.trim());
     const text = body?.innerText || '';
     const urls = [...new Set([...row.querySelectorAll('img')].filter(img => {
         if (img.closest('[data-testid="quoted-message"], [data-testid="link-preview"]')) return false;
@@ -148,6 +151,7 @@ class Monitor:
         self.initialized = set()
         self.chat_tail = {}
         self.media_seen = set()
+        self.record_messages = set()
         self.observed_photo_times = {}
         self.lock = threading.RLock()
         self.closed = threading.Event()
@@ -373,6 +377,7 @@ class Monitor:
                         description = description or "Pregate Mail Botu deneme gönderimi."
                 if group and description.strip() and all(group[1]) and group[1]:
                     if self.queue.admit(chat, mid, timestamp):
+                        self.record_messages.add(mid)
                         self.pending[(chat, mid)] = [key, now + window, group, description.strip(),
                             [p for when, p in self.photos.pop(key, []) if now - when <= window]]
                         self.log(f"{group[0]} kayda alındı. Gönderim {window // 60} dk içinde planlandı.")
@@ -380,8 +385,14 @@ class Monitor:
                 elif command:
                     reply("Kayıt açılamadı. Açıklamayı ve departman alıcılarını kontrol edin.")
                 if urls:
-                    latest = next((v for v in reversed(list(self.pending.values()))
-                                   if v[0] == key and (v[1] == 0 or v[1] >= now)), None)
+                    if mid in self.record_messages:
+                        # The caption owns its photo, even if another command followed it.
+                        latest = self.pending.get((chat, mid))
+                        if latest is None:
+                            continue
+                    else:
+                        latest = next((record for record in reversed(self.pending.values())
+                                       if record[0] == key and (record[1] == 0 or record[1] >= now)), None)
                     for url in urls:
                         encoded = driver.execute_async_script("""
                             const done=arguments[arguments.length-1];
