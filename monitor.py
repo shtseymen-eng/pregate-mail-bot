@@ -26,20 +26,25 @@ READ = """
 const main = document.querySelector('#main');
 const messages = new Map();
 const candidates = main?.querySelectorAll(
-    '[data-testid="msg-container"], .message-in, .message-out, [data-pre-plain-text], [data-id]'
+    '[data-testid="msg-container"], .message-in, .message-out, [data-pre-plain-text], [data-id], img'
 ) || [];
 for (const node of candidates) {
     const row = node.closest('.message-in, .message-out') ||
                 node.closest('[data-id]') || node.closest('[data-testid="msg-container"]');
     if (!row || row.closest('[data-testid="quoted-message"]')) continue;
     const id = (row.closest('[data-id]') || row.querySelector('[data-id]'))?.getAttribute('data-id');
-    const metadata = (row.matches('[data-pre-plain-text]') ? row : row.querySelector('[data-pre-plain-text]'))?.getAttribute('data-pre-plain-text') || '';
-    const body = [...row.querySelectorAll(
+    const metadataNode = row.closest('[data-pre-plain-text]') || row.querySelector('[data-pre-plain-text]');
+    const metadata = metadataNode?.getAttribute('data-pre-plain-text') || '';
+    const prefix = arguments[0] || '!';
+    const nodes = [...row.querySelectorAll(
         '[data-testid="media-caption"], [data-testid="image-caption"], [data-testid="caption"], ' +
-        '[data-testid="msg-text"], span.selectable-text, [data-lexical-text="true"]'
-    )].filter(el => !el.closest('[data-testid="quoted-message"], [data-testid="link-preview"]'))
-      .find(el => el.innerText?.trim());
-    const text = body?.innerText || '';
+        '[data-testid="msg-text"], span.selectable-text, [data-lexical-text="true"], .copyable-text span[dir]'
+    )];
+    const texts = nodes
+        .filter(el => !el.closest('[data-testid="quoted-message"], [data-testid="link-preview"], [data-testid="forwarded-indicator"]'))
+        .map(el => (el.innerText || '').trim().replace(/^[\\u200b\\u200e\\u200f\\ufeff]+/, '').trim())
+        .filter(Boolean);
+    const text = texts.find(value => value.startsWith(prefix)) || texts[0] || '';
     const photos = new Map();
     for (const img of row.querySelectorAll('img')) {
         if (img.closest('[data-testid="quoted-message"], [data-testid="link-preview"], [data-testid="avatar"]')) continue;
@@ -53,8 +58,11 @@ for (const node of candidates) {
         if (!photos.has(key) || size > photos.get(key).size) photos.set(key, {src, size});
     }
     const urls = [...new Set([...photos.values()].map(photo => photo.src))];
-    const key = id || (metadata && text ? 'meta:' + metadata + text : '');
-    if (key) messages.set(key, [key, text, urls, row.matches('.message-out'), metadata]);
+    const outgoing = Boolean(row.closest('.message-out') || id?.startsWith('true_'));
+    // Standalone media can have no data-id; an observed URL identifies it within this session.
+    const key = id || (metadata && text ? 'meta:' + metadata + text : '') ||
+                (urls.length ? 'media:' + urls[0] : '');
+    if (key) messages.set(key, [key, text, urls, outgoing, metadata]);
 }
 return [...messages.values()];
 """
@@ -252,7 +260,7 @@ class Monitor:
         return False
 
     def scan(self, driver, target, private, cfg):
-        rows = driver.execute_script(READ)
+        rows = driver.execute_script(READ, cfg.get("command_prefix") or "!")
         if not rows:
             return
         with self.lock:
@@ -260,9 +268,10 @@ class Monitor:
             self.initialized.add(target)
             if baseline and not private:
                 self.log(f"WhatsApp grubu doğrulandı. Yeni mesajlar izleniyor ({len(rows)} mevcut mesaj atlandı). Başlatma dakikasından sonraki mesajlar alınır.")
-            previous_tail = self.chat_tail.get(target)
-            anchor = next((index for index, row in enumerate(rows) if row[0] == previous_tail), None)
-            self.chat_tail[target] = rows[-1][0]
+            recent_tails = self.chat_tail.get(target, [])
+            anchor = next((index for index, row in enumerate(rows) if row[0] in recent_tails), None)
+            if not recent_tails or recent_tails[-1] != rows[-1][0]:
+                self.chat_tail[target] = [*recent_tails[-2:], rows[-1][0]]
             visible_ids = {row[0] for row in rows}
             self.observed_photo_times = {
                 mid: stamp for mid, stamp in self.observed_photo_times.items()
@@ -279,11 +288,13 @@ class Monitor:
                     body = ""
                 timestamp = message_timestamp(metadata)
                 now = time.time()
-                if timestamp is None and not body:
+                if timestamp is None and (not body or (urls and not body.lstrip().startswith(cfg.get("command_prefix") or "!"))):
                     # A photo can finish loading a few scans after the bubble first appears.
                     if anchor is not None and index > anchor and mid not in self.observed_photo_times:
                         self.observed_photo_times[mid] = now
                     timestamp = self.observed_photo_times.get(mid)
+                    if timestamp is not None:
+                        body = ""
                 if timestamp is None or not self.session_since <= timestamp <= now:
                     continue
                 self.seen.add(mid)
@@ -476,3 +487,4 @@ class Monitor:
                 self.log(result)
                 if self.open_chat(driver, self.targets[identity[0]]):
                     self.reply(driver, result)
+
