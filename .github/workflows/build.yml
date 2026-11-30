@@ -47,4 +47,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v1.2.12 installer_output/* --target $env:GITHUB_SHA --title "Pregate Mail Botu v1.2.12" --notes "Fotoğraf alt yazısındaki komut ve ayrı fotoğraf mesajı aynı Outlook ek akışıyla işlenir."
+          gh release create v1.2.13 installer_output/* --target $env:GITHUB_SHA --title "Pregate Mail Botu v1.2.13" --notes "Fotoğraf alt yazısı ve ayrı fotoğraf desteği. Fotoğraf yoksa tek kayıt yanıtında ekleme hatırlatması."
