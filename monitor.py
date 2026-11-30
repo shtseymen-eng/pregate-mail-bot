@@ -320,7 +320,7 @@ class Monitor:
                     else:
                         reply("Komut tanınmadı. Liste için " + prefix + "? yazın.")
                     continue
-                if command:
+                if command and token not in routes:
                     reply("Komut alındı.")
                 if command and token == "?":
                     reply("Komutlar • " + " | ".join(prefix + k + " — " + v for k, v in allowed.items()))
@@ -371,6 +371,7 @@ class Monitor:
                 key = chat, sender
                 groups = routes.get(token, [])
                 group = None
+                new_record = None
                 if len(groups) == 1 and (not private or token == "deneme"):
                     group = (groups[0]["ad"], groups[0]["mail_list"])
                     if token == "deneme":
@@ -380,8 +381,8 @@ class Monitor:
                         self.record_messages.add(mid)
                         self.pending[(chat, mid)] = [key, now + window, group, description.strip(),
                             [p for when, p in self.photos.pop(key, []) if now - when <= window]]
+                        new_record = self.pending[(chat, mid)]
                         self.log(f"{group[0]} kayda alındı. Gönderim {window // 60} dk içinde planlandı.")
-                        reply(f"{group[0]} kaydı alındı. Fotoğraflar için {window // 60} dk bekleniyor.")
                 elif command:
                     reply("Kayıt açılamadı. Açıklamayı ve departman alıcılarını kontrol edin.")
                 if urls:
@@ -410,6 +411,10 @@ class Monitor:
                             self.log("WhatsApp fotoğrafı alındı.")
                         else:
                             self.log("WhatsApp fotoğrafı indirilemedi.")
+                if new_record is not None:
+                    count = len(new_record[4])
+                    detail = f"{count} fotoğraf eklendi." if count else f"Fotoğrafı da ekleyin. {window // 60} dk bekleniyor."
+                    reply(f"{group[0]} kaydı alındı. {detail}")
                 self.photos[key] = [(t,p) for t,p in self.photos.get(key,[]) if now-t<=window]
 
     def reply(self, driver, message):
